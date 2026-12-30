@@ -51,6 +51,10 @@ def _draw_continuous_map(ax, values, q, freq, extent, cmap, norm):
 
 def plot_dsf(params):
     """Write each selected map and return the path of the first figure."""
+    import sys
+    if not getattr(params, "if_show_figures", False) and "matplotlib.pyplot" not in sys.modules:
+        import matplotlib
+        matplotlib.use("Agg")
     import seaborn as sns
     from matplotlib import rc_context
 
@@ -165,8 +169,10 @@ def _plot_dsf(params, cmap):
                 bar.set_label(label, fontsize=13.5)
                 bar.outline.set_visible(False)
                 bar.ax.tick_params(which="both", labelsize=8, length=0, pad=0.6)
-            figure.savefig(output, dpi=300, metadata={"MDtrace plot": signature})
-            print_detail("Saved figure", output)
+            for extension in getattr(params, "plot_formats", ["png"]):
+                metadata = {"MDtrace plot": signature} if extension == "png" else None
+                figure.savefig(output.with_suffix("." + extension), dpi=300, metadata=metadata)
+                print_detail("Saved figure", output.with_suffix("." + extension))
             if not show:
                 plt.close(figure)
                 figures.pop()
@@ -176,3 +182,52 @@ def _plot_dsf(params, cmap):
         for figure in figures:
             plt.close(figure)
     return next(iter(outputs.values()))
+
+
+def plot_comparison(params):
+    """Place coherent maps side by side, with a separate intensity scale per probe."""
+    import matplotlib.pyplot as plt
+    from mdtrace.dsf.probe_results import map_prefixes
+
+    paths = map_prefixes(params)
+    titles = {"equal": "Intrinsic", "neutron_coherent": "INS (coherent)", "xray": "IXS"}
+    fig, axes = plt.subplots(1, len(paths), figsize=(5 * len(paths), 4.5), sharey=True,
+                             layout="constrained")
+    for ax, (probe, prefix) in zip(axes, paths.items()):
+        data = load_spectra(prefix, for_plot=True, currents=False)
+        meta = data["metadata"]
+        energy = (meta["spectral_density_axis"] == "energy_mev" or
+                  params.dsf_plot_energy_max is not None or params.dsf_plot_energy_min is not None)
+        y = data["energy_mev" if energy else "freq_thz"]
+        lower = (params.dsf_plot_energy_min or 0) if energy else 0
+        upper = params.dsf_plot_energy_max if energy else params.dsf_plot_frequency_max
+        selected = (y >= lower) & (y <= (upper if upper is not None else y[-1]))
+        values = np.ma.masked_invalid(data["sqw"][:, selected].T)
+        unit = meta["intensity_unit"]
+        if params.dsf_plot_scale == "log":
+            if plot_has_removed_dc(params, meta):
+                values[y[selected] == 0] = np.ma.masked
+            values = np.ma.log(values)
+            unit = f"ln[S / ({unit})]"
+        x = data["q_axis"]
+        edges = _edges(x)
+        if meta["q_mode"] == "spherical":
+            # Insert masked columns at missing shells instead of filling gaps.
+            bounds = data["q_shell_intervals"]
+            edges = np.unique(bounds)
+            full = np.ma.masked_all((len(values), len(edges) - 1))
+            full[:, np.searchsorted(edges, bounds[:, 0])] = values
+            values = full
+        mesh = ax.pcolormesh(edges, _edges(y[selected]), values, cmap="RdBu_r", rasterized=True)
+        if meta["q_mode"] == "path":
+            ax.set_xticks(data["q_path_ticks"], meta["q_path_labels"])
+        else:
+            ax.set_xlabel(meta["q_axis_label"])
+        ax.set_title(titles[probe])
+        fig.colorbar(mesh, ax=ax, label=unit, shrink=0.85)
+    axes[0].set_ylabel("Energy transfer (meV)" if energy else "Frequency (THz)")
+    for extension in params.plot_formats:
+        fig.savefig(f"{params.out_files_name}_comparison.{extension}", dpi=300)
+    if params.if_show_figures:
+        plt.show()
+    plt.close(fig)

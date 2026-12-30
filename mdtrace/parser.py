@@ -96,6 +96,13 @@ def read_input(input_file="input.in"):
     input_path = Path(input_file).expanduser().resolve()
     entries = _read_entries(input_path)
     keys = {key for _, key, _ in entries}
+    if {"spectrum_segment", "num_blocks"} <= keys:
+        raise ValueError("choose spectrum_segment or num_blocks")
+    if {"dsf_elastic", "dsf_subtract_mean"} <= keys:
+        raise ValueError("choose dsf_elastic or dsf_subtract_mean")
+    if any(key == "dsf_sampling" and values[0].lower() == "crystal" for _, key, values in entries):
+        if keys & {"dsf_max_points", "dsf_max_points_per_shell"}:
+            raise ValueError("crystal sampling uses dsf_directions for the per-shell budget")
     if {"density_weighting", "experiment"} <= keys:
         raise ValueError(f"{input_path}: specify density_weighting or legacy experiment, not both")
     if {"dsf_max_points", "dsf_max_points_per_shell"} <= keys:

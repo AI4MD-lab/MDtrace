@@ -43,6 +43,8 @@ def test_device_input(tmp_path, device):
 @pytest.mark.parametrize("text, expected", [
     ("density_weighting = equal", "equal"),
     ("density_weighting = neutron", "neutron"),
+    ("density_weighting = xray", "xray"),
+    ("density_weighting = neutron_coherent", "neutron_coherent"),
     ("experiment = number", "equal"),
     ("experiment = neutron", "neutron"),
 ])
@@ -58,7 +60,7 @@ def test_weighting_aliases_cannot_be_combined(tmp_path):
 
 
 @pytest.mark.parametrize("text", [
-    "density_weighting = mass", "density_weighting = xray", "density_weighting = number",
+    "density_weighting = mass", "density_weighting = number",
     "current_weighting = mass", "current_weighting = neutron",
 ])
 def test_unimplemented_weighting_cannot_silently_use_equal(tmp_path, text):

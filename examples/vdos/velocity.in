@@ -1,0 +1,28 @@
+method = vdos
+out_files_name = vdos
+# Use the atom labels in order of increasing trajectory type ID.
+action = thinking
+device = cpu
+trajectory_file = crystal.xyz
+atom_types = Si O
+time_step = 1
+output_data_stride = 10
+
+# Replace the example lattice with the three reference-cell vectors in Å.
+prim_unitcell = 5 0 0  0 5 0  0 0 5
+spectrum_segment = 1000
+spectrum_hop = 500
+spectrum_window = hann
+spectrum_unit = meV
+plot_formats = png
+
+# The trajectory must include velocities for each saved position frame.
+vdos_weighting = intrinsic neutron xray
+vdos_partials = 1
+vdos_remove_com = 1
+vdos_normalization = primitive
+
+# Uniform average over Q in Å^-1. Alternatively, supply vdos_xray_q = 2 6
+# and optional vdos_xray_weights = 1 3 in place of the next two lines.
+vdos_xray_q_range = 3 8
+vdos_xray_dq = 0.05

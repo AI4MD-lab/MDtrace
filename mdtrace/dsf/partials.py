@@ -24,21 +24,24 @@ def combine_partials(spectra, pairs, coherent, incoherent_sq, *, xp=np):
     pairs = np.asarray(pairs, dtype=int)
     coherent = xp.asarray(coherent, dtype=complex)
     incoherent_sq = xp.asarray(incoherent_sq, dtype=float)
-    if (coherent.ndim != 1 or incoherent_sq.shape != coherent.shape
+    # A tabulated X-ray amplitude varies along the Q axis immediately before pairs.
+    if coherent.ndim == 2 and coherent.shape[0] != spectra["pair_density"].shape[-3]:
+        raise ValueError("provide one set of scattering factors per Q vector")
+    if (coherent.ndim not in (1, 2) or incoherent_sq.shape != coherent.shape[-1:]
             or not xp.isfinite(coherent).all() or not xp.isfinite(incoherent_sq).all()
             or xp.any(incoherent_sq < 0)):
         raise ValueError("partial weights must be finite; incoherent squared weights must be nonnegative")
-    expected = np.array(list(combinations_with_replacement(range(len(coherent)), 2)))
+    expected = np.array(list(combinations_with_replacement(range(len(incoherent_sq)), 2)))
     if not np.array_equal(pairs, expected):
         raise ValueError("pair indices must contain each unordered species pair exactly once")
     if (spectra["pair_density"].shape[-2] != len(pairs)
-            or spectra["species_self"].shape[-2] != len(coherent)):
+            or spectra["species_self"].shape[-2] != len(incoherent_sq)):
         raise ValueError("partial spectrum dimensions do not match species and pair weights")
     a, b = pairs.T
     factors = xp.asarray(np.where(a == b, 1., 2.))
-    pair_weights = factors * coherent[a] * coherent[b].conj()
+    pair_weights = factors * coherent[..., a] * coherent[..., b].conj()
     result = {
-        "partial_coherent_sqw": (spectra["pair_density"] * pair_weights[:, None]).real,
+        "partial_coherent_sqw": (spectra["pair_density"] * pair_weights[..., None]).real,
         "partial_incoherent_sqw": spectra["species_self"] * incoherent_sq[:, None],
         "self_sqw": spectra["species_self"].sum(axis=-2),
     }

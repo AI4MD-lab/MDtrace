@@ -17,7 +17,7 @@ import numpy as np
 from mdtrace.dsf.partials import combine_partials, species_layout
 
 
-PLANCK_MEV_PS = 4.135667696
+PLANCK_MEV_PS = 4.135667696923859
 
 
 def _spectral_scale(n_frames, n_atoms, dt_ps, normalization):

@@ -14,9 +14,10 @@
 # =============================================================================
 
 
-"""DSF workflow and trajectory preparation."""
+"""Spectral analysis workflows and trajectory preparation."""
 import sys
 import time
+from copy import copy
 from pathlib import Path
 
 from pySED.console import print_section
@@ -65,11 +66,38 @@ def step_plot_dsf(params):
     if not any(plot_selection(params).values()):
         print_section("DSF plotting disabled")
         return
-    if not _dsf_ready(params):
+    maps = list(_map_settings(params))
+    if not all(_dsf_ready(item) for item in maps):
         raise ValueError("missing or incomplete DSF text files; run action = compute first")
     from mdtrace.dsf.plot import plot_dsf
     print_section("Plotting DSF from text")
-    plot_dsf(params)
+    for item in maps:
+        plot_dsf(item)
+    if len(maps) > 1 and getattr(params, "dsf_plot_density", True):
+        from mdtrace.dsf.plot import plot_comparison
+        plot_comparison(params)
+
+
+def _map_settings(params):
+    from mdtrace.dsf.probe_results import map_prefixes
+    for prefix in map_prefixes(params).values():
+        item = copy(params)
+        item.out_files_name = prefix
+        yield item
+
+
+def step_compute_vdos(params):
+    from mdtrace.vdos.vdos import compute_vdos
+    from mdtrace.vdos.results import save_vdos
+
+    step_prepare_trajectory(params)
+    print_section("Computing VDOS")
+    save_vdos(compute_vdos(params), params)
+
+
+def step_plot_vdos(params):
+    from mdtrace.vdos.plot import plot_vdos
+    plot_vdos(params)
 
 
 def step_compute_eels(params):
@@ -80,13 +108,14 @@ def step_compute_eels(params):
 
 
 STEP_MAP = {
+    "vdos": {"compute": step_compute_vdos, "plot": step_plot_vdos},
     "dsf": {"compute": step_compute_dsf, "plot": step_plot_dsf},
     "eels": {"compute": step_compute_eels},
 }
 
 
 def run(params):
-    """Run DSF computation or plotting; EELS remains a planned method."""
+    """Compute or plot DSF and VDOS spectra."""
     method = getattr(params, "method", "dsf")
     action = getattr(params, "action", "thinking")
     if method == "sed":
@@ -106,9 +135,21 @@ def run(params):
 
 
 def _run_thinking(params):
-    """Compute changed DSF inputs, or regenerate a missing/outdated plot."""
+    """Reuse saved spectra when their inputs and settings match."""
+    if getattr(params, "method", "dsf") == "vdos":
+        from mdtrace.vdos.results import ready
+        if not ready(params):
+            step_compute_vdos(params)
+        step_plot_vdos(params)
+        return
     steps = STEP_MAP["dsf"]
-    if not _dsf_ready(params, check_settings=True):
+    maps = list(_map_settings(params))
+    complete = all(_dsf_ready(item, check_settings=True) for item in maps)
+    from mdtrace.parameters import use_species_fft
+    if use_species_fft(params) and getattr(params, "dsf_partials", False):
+        complete = complete and all(Path(str(params.out_files_name) + "_partials." + ext).is_file()
+                                    for ext in ("npz", "npy"))
+    if not complete:
         print_section("Thinking: missing DSF data or changed inputs → compute + plot", "💡")
         steps["compute"](params)
         steps["plot"](params)
@@ -116,6 +157,9 @@ def _run_thinking(params):
     selection = plot_selection(params)
     if not any(selection.values()):
         print_section("DSF data are ready. Plotting disabled.", "✓")
+        return
+    if len(maps) > 1 or getattr(params, "plot_formats", ["png"]) != ["png"]:
+        steps["plot"](params)
         return
     figures = plot_files(params)
     if figures:

@@ -26,6 +26,7 @@ setup(
     license="GPL-3.0-or-later",
     license_files=["LICENSE"],
     packages=find_packages(exclude=("tests", "tests.*")),
+    package_data={"mdtrace": ["xray_f0.dat"], "mdtrace.dsf": ["element_amplitude.cu"]},
     install_requires=[
         "pysed-phonon>=3.0",
         "threadpoolctl>=3.1",

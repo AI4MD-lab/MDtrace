@@ -37,120 +37,17 @@ import numpy as np
 from pySED.console import print_detail, print_section
 from mdtrace.console import calculation_progress, frame_range
 
+from mdtrace.io.frames import _atom_frame_order, _constant_type_ids, _fixed_cell, _map_atom_labels
 from mdtrace.io import NetCDFReader, is_netcdf, require_current_cache
-from mdtrace.io import ATOM_IDS, CELLS, POSITIONS, TIMES, TYPES, VELOCITIES
-from mdtrace.dsf.qpoints import average_q_groups, build_qpoints, validate_cell
+from mdtrace.io import ATOM_IDS, POSITIONS, TIMES, TYPES, VELOCITIES
+from mdtrace.dsf.qpoints import average_q_groups, build_qpoints
 from mdtrace.dsf.spectra import PLANCK_MEV_PS, block_spectra, mean_and_sem
 from mdtrace.dsf.parallel import DSFExecutor
 from mdtrace.dsf.streaming import stream_blocks
 from mdtrace.dsf.scattering import neutron_weights
-from mdtrace.dsf.results import calculation_configuration, source_signature, save_dsf, spectrum_units
+from mdtrace.dsf.results import calculation_configuration, source_signature, spectrum_units
+from mdtrace.dsf.results import save_dsf as save_dsf  # Preserve the original public import.
 from mdtrace.dsf.partials import species_layout
-
-
-def _constant_type_ids(raw_types: np.ndarray, n_atoms: int) -> np.ndarray:
-    """Validate that each atom keeps one trajectory type across all frames."""
-
-    raw_types = np.asarray(raw_types)
-    if raw_types.ndim == 1:
-        type_ids = raw_types
-    elif raw_types.ndim == 2:
-        if raw_types.shape[0] == 0:
-            raise ValueError("trajectory contains no atom type frames")
-        type_ids = raw_types[0]
-        if not np.all(raw_types == type_ids[None, :]):
-            raise ValueError(
-                "DSF requires each atom's trajectory type ID to remain "
-                "constant across frames"
-            )
-    else:
-        raise ValueError(
-            "trajectory atom types must have shape (atom,) or (frame, atom)"
-        )
-    if type_ids.shape != (n_atoms,):
-        raise ValueError(
-            f"trajectory atom types have shape {type_ids.shape}, expected "
-            f"({n_atoms},)"
-        )
-    return type_ids
-
-
-def _atom_frame_order(raw_ids: np.ndarray, n_atoms: int, n_frames: int):
-    """Align frame-dependent IDs to the first frame, keeping its atom order.
-
-    A static ID array (or an unchanged order) needs no permutation. Without
-    trajectory IDs the caller must assume a stable atom order across frames.
-    """
-
-    atom_ids = np.asarray(raw_ids)
-    if atom_ids.shape not in {(n_atoms,), (n_frames, n_atoms)}:
-        raise ValueError(
-            "trajectory atom IDs must have shape (atom,) or (frame, atom) "
-            "matching the positions"
-        )
-    if not np.all(np.isfinite(atom_ids)) or not np.all(atom_ids == np.floor(atom_ids)):
-        raise ValueError("trajectory atom IDs must be finite integers")
-    reference = atom_ids if atom_ids.ndim == 1 else atom_ids[0]
-    reference_order = np.argsort(reference)
-    sorted_reference = reference[reference_order]
-    if np.any(sorted_reference[1:] == sorted_reference[:-1]):
-        raise ValueError("trajectory atom IDs must be unique in each frame")
-    if atom_ids.ndim == 1 or np.all(atom_ids == reference[None, :]):
-        return None
-
-    order = np.argsort(atom_ids, axis=1)
-    if not np.all(np.take_along_axis(atom_ids, order, axis=1) == sorted_reference):
-        raise ValueError("trajectory atom IDs must contain the same unique set in every frame")
-    return order[:, np.argsort(reference_order)]
-
-
-def _map_atom_labels(
-    type_ids: np.ndarray,
-    atom_types,
-) -> tuple[np.ndarray, dict[object, str]]:
-    """Map sorted trajectory type IDs to labels without count assumptions.
-
-    GPUMD text caches number types by species' first appearance in the file.
-    """
-
-    if not atom_types:
-        raise ValueError("atom_types is required for DSF computation")
-    labels = [str(label) for label in atom_types]
-    unique_ids = np.unique(type_ids)
-
-    if len(labels) == len(unique_ids):
-        mapping = {
-            type_id.item() if hasattr(type_id, "item") else type_id: label
-            for type_id, label in zip(unique_ids, labels)
-        }
-        per_atom = np.asarray(
-            [mapping[value.item() if hasattr(value, "item") else value]
-             for value in type_ids],
-            dtype=str,
-        )
-        return per_atom, mapping
-
-    # Retain the useful legacy form where one label is supplied per atom.
-    if len(labels) == len(type_ids):
-        per_atom = np.asarray(labels, dtype=str)
-        mapping = {}
-        for type_id in unique_ids:
-            key = type_id.item() if hasattr(type_id, "item") else type_id
-            assigned = np.unique(per_atom[type_ids == type_id])
-            if len(assigned) != 1:
-                raise ValueError(
-                    f"trajectory type ID {key!r} maps to multiple atom_types: "
-                    f"{assigned.tolist()}"
-                )
-            mapping[key] = str(assigned[0])
-        return per_atom, mapping
-
-    raise ValueError(
-        f"atom_types contains {len(labels)} labels, but the trajectory has "
-        f"{len(unique_ids)} unique type IDs and {len(type_ids)} atoms; "
-        "provide one label per sorted unique type ID (recommended), or one "
-        "label per atom"
-    )
 
 
 def _compute_block_spectra(
@@ -165,25 +62,6 @@ def _compute_block_spectra(
         dt_ps=1.0, normalization="legacy",
     )
     return result["coherent_sqw"], result["incoherent_sqw"]
-
-
-def _fixed_cell(trajectory, params, frames_used):
-    supplied = getattr(params, "dsf_cell", None)
-    if supplied is not None:
-        supplied = validate_cell(supplied, "dsf_cell")
-    if CELLS not in trajectory.info.fields:
-        if supplied is None:
-            raise ValueError("DSF requires a periodic simulation cell in the trajectory or dsf_cell")
-        return supplied
-    cells = trajectory.read_cells(slice(0, frames_used))
-    reference = validate_cell(cells[0], "trajectory cell")
-    if cells.shape != (frames_used, 3, 3) or not np.isfinite(cells).all():
-        raise ValueError("trajectory cells must be finite and match the number of frames")
-    if not np.allclose(cells, reference, rtol=0, atol=1e-5):
-        raise ValueError("DSF currently requires a fixed simulation cell; variable-cell trajectories are unsupported")
-    if supplied is not None and not np.allclose(supplied, reference, rtol=0, atol=1e-5):
-        raise ValueError("dsf_cell does not match the simulation cell in the trajectory")
-    return reference
 
 
 def _print_q_sampling(params, sampling, cell):
@@ -277,11 +155,18 @@ def compute_dsf(params):
     Without IDs the atom order must already be fixed. All Q points must belong
     to the reciprocal lattice of a fixed periodic simulation cell.
     """
-    from mdtrace.parameters import dsf_params, get_density_weighting, validate_dsf
+    from mdtrace.parameters import dsf_params, get_density_weighting, use_species_fft, validate_dsf
 
     validate_dsf(params, compute=True)
+    if use_species_fft(params):
+        from mdtrace.dsf.coherent import compute_coherent
+        return compute_coherent(params)
+
     weighting = get_density_weighting(params)
-    option = lambda name: getattr(params, name, dsf_params[name].default)
+
+    def option(name):
+        return getattr(params, name, dsf_params[name].default)
+
     trajectory_path = Path(params.trajectory_path)
     if not is_netcdf(trajectory_path):
         raise ValueError("DSF requires a NetCDF trajectory/cache; set trajectory_read_mode = cache")
@@ -375,7 +260,8 @@ def compute_dsf(params):
                      "neutron (neutron scattering weights)")
         if option("dsf_currents"):
             print_detail("Current weighting", f"{option('current_weighting')} (particle current, weight 1 per atom)")
-        print_detail("Spectral normalization", "density (intensity per THz)" if option("dsf_normalization") == "density"
+        unit = "meV" if getattr(params, "spectrum_unit", "thz") == "mev" else "THz"
+        print_detail("Spectral normalization", f"density (intensity per {unit})" if option("dsf_normalization") == "density"
                      else "legacy (arbitrary units)")
         if type_mapping:
             print_detail("Atom type mapping", type_mapping)
@@ -495,4 +381,12 @@ def compute_dsf(params):
         "atom_type_mapping": {str(key): value for key, value in type_mapping.items()},
         "atom_counts": atom_counts,
     }
+    if getattr(params, "spectrum_unit", "thz") == "mev":
+        # Apply the Jacobian to every spectral density, including errors and raw blocks.
+        for key in result:
+            if key.removesuffix("_sem") in blocks or key.startswith(("qblocks__", "qresolved__")):
+                result[key] /= PLANCK_MEV_PS
+        meta = result["metadata"]
+        meta.update(spectral_density_axis="energy_mev", energy_conversion="E=h*f, density per meV",
+                    **spectrum_units(weighting, "density", "energy_mev"))
     return result

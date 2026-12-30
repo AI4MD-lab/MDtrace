@@ -72,7 +72,7 @@ def _print_run_summary(input_file, params):
     print_detail("Method", params.method.upper())
     print_detail("Action", params.action)
     if params.action != "plot":
-        print_detail("Device", params.device.upper() if params.method == "dsf" else "not implemented")
+        print_detail("Device", params.device.upper() if params.method in {"dsf", "vdos"} else "not implemented")
     print_detail("Output prefix", params.out_files_name)
 
 
@@ -84,17 +84,18 @@ USAGE:
     mdtrace -h
 
 DESCRIPTION:
-    MDtrace computes density dynamic structure factors (DSF) and
-    longitudinal/transverse particle-current spectra from MD trajectories.
+    MDtrace computes dynamic structure factors (DSF), vibrational densities
+    of states (VDOS) and particle-current spectra from MD trajectories.
     Periodic crystals and amorphous systems require fixed simulation cells.
     EELS remains a planned extension.
     SED calculation, plotting, and fitting are provided separately by pySED.
 
 CONTROL:
     method = dsf           # default analysis method
-    action = thinking      # compute changed/missing DSF data, then plot
-    action = compute       # always recompute DSF numerical output
-    action = plot          # plot existing DSF text files
+    method = vdos          # mass-weighted velocity density of states
+    action = thinking      # compute changed or missing spectra, then plot
+    action = compute       # always recompute numerical output
+    action = plot          # plot saved spectra
     device = cpu           # default, parallel over Q vectors
     device = gpu           # one CUDA GPU with CuPy
     max_cores = 4          # default CPU process limit; 1 selects serial DSF
@@ -102,6 +103,9 @@ CONTROL:
 
 DENSITY AND CURRENTS:
     density_weighting = equal # default: each atom has weight 1; neutron for scattering
+    density_weighting = equal neutron_coherent xray  # shared species FFTs
+    vdos_weighting = intrinsic neutron xray
+    vdos_xray_q = 2 6         # momentum transfers in inverse angstroms
     dsf_currents = 1          # add longitudinal and transverse particle-current spectra
     current_weighting = equal # default and currently the only current weighting
 
@@ -109,11 +113,11 @@ TRAJECTORY:
     GPUMD XYZ, LAMMPS custom dumps, and compatible NetCDF are supported.
     trajectory_read_mode = cache
     Text input is converted to a reusable .mdtrace.nc cache.
-    Currents require velocities; density DSF can use positions alone.
+    Currents and VDOS require velocities. Density DSF uses positions alone.
 
 QUICK START:
     mdtrace input.in
-    See examples/dsf/ and the DSF workflow in the manual for input templates.
+    See examples/dsf/ and examples/vdos/ for input templates.
     Without an explicit filename, MDtrace reads input.in only.
 """)
     sys.exit(0)
