@@ -1,6 +1,17 @@
 Release notes
 =============
 
+Version 1.2.0 (development)
+---------------------------
+
+* Single-crystal and powder maps can share species FFTs across intrinsic,
+  coherent neutron and X-ray weights. Crystal sampling preserves parent
+  reflections and supports reciprocal-lattice offsets on paths.
+* The VDOS method produces mass-weighted velocity spectra, elemental
+  contributions and generalized neutron and X-ray densities.
+* Both methods support periodic Hann windows, overlap, per-meV densities
+  and offline reweighting. See :doc:`probe_spectra` for examples.
+
 Development: SED removed from MDtrace
 -------------------------------------------
 

@@ -17,10 +17,10 @@ Common parameters
      - Meaning
    * - ``action``
      - ``thinking``
-     - thinking, compute, or plot. Thinking checks settings/source changes before reusing DSF output.
+     - thinking, compute, or plot. Thinking checks settings and source changes before reusing spectra.
    * - ``method``
      - ``dsf``
-     - DSF is the default. EELS remains planned; use pySED for SED.
+     - Choose ``dsf`` for scattering or ``vdos`` for the vibrational density of states.
    * - ``device``
      - ``cpu``
      - Use ``cpu`` for NumPy or ``gpu`` for CuPy on one CUDA GPU.
@@ -35,7 +35,7 @@ Common parameters
      - metal or real velocity convention; the reader converts velocities to m/s.
    * - ``trajectory_read_mode``
      - ``cache``
-     - DSF requires cache. Native NetCDF is read directly; text is converted.
+     - Both methods require cache. MDtrace reads native NetCDF directly and converts text files.
    * - ``trajectory_prefetch``
      - ``1``
      - Prefetch one small frame batch for density/current DSF; atom-wise spectra keep the full-block path.
@@ -53,13 +53,16 @@ Common parameters
      - MD steps between saved frames; positive for computation.
    * - ``num_blocks``
      - ``5``
-     - Equal non-overlapping DSF blocks; trailing frames are cropped with a warning.
+     - Equal nonoverlapping blocks. Use ``spectrum_segment`` to specify the length in frames instead.
    * - ``max_cores``
      - ``4``
      - Maximum DSF worker processes; actual count respects CPU and memory limits.
    * - ``prim_unitcell``
      - ``None``
-     - Nine row-vector components in Angstrom; needed for fractional Q points and paths.
+     - Nine row-vector components in angstroms for fractional Q, paths, crystal powders or primitive-cell VDOS.
+
+See :doc:`probe_spectra` for window length, overlap, units, VDOS parameters
+and probe weights.
 
 DSF parameters
 --------------

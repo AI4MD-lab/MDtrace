@@ -143,6 +143,57 @@ def _spherical_points_total(cell, q_min, q_max, width, max_points, seed):
             sum(available.values()), sorted(available))
 
 
+def _crystal_shells(cell, primitive, q_min, q_max, width, directions, seed):
+    """Keep all primitive reflections and sample the remaining Friedel pairs."""
+    from mdtrace.dsf.commensurate import BZPathHelper
+
+    # Recover the parent cell from the integer transformation. Rounded input
+    # lattice constants would otherwise move high-order reflections off the grid.
+    transform = BZPathHelper(primitive, cell).P
+    primitive = np.linalg.solve(transform, cell)
+    rng = np.random.default_rng(seed)
+    selected, reflections, available = {}, {}, {}
+    for points, norms in _reciprocal_points(cell, q_min, q_max):
+        shells = np.minimum(np.floor(norms / width + 1e-10).astype(int),
+                            int(np.ceil(q_max / width)) - 1)
+        # This test also works for nondiagonal integer supercells.
+        hkl = points @ primitive.T / (2 * np.pi)
+        parent = np.all(np.abs(hkl - np.rint(hkl)) < 1e-6, axis=1)
+        for shell in np.unique(shells):
+            mask = shells == shell
+            ordinary = points[mask & ~parent]
+            available[shell] = available.get(shell, 0) + len(ordinary)
+            reflections.setdefault(shell, []).append(points[mask & parent])
+            # Retain the lowest random priorities over all chunks in the shell.
+            old, scores = selected.get(shell, (np.empty((0, 3)), np.empty(0)))
+            candidates = np.concatenate((old, ordinary))
+            scores = np.r_[scores, rng.random(len(ordinary))]
+            if directions and len(scores) > directions:
+                keep = np.argpartition(scores, directions - 1)[:directions]
+                candidates, scores = candidates[keep], scores[keep]
+            selected[shell] = candidates, scores
+    if not selected:
+        raise ValueError("no reciprocal vectors in the requested crystal shells")
+
+    vectors, weights, counts, population, intervals = [], [], [], [], []
+    for shell in sorted(selected):
+        regular = selected[shell][0]
+        special = np.concatenate(reflections[shell])
+        sample = np.concatenate((regular, special))
+        # Only ordinary nodes represent unsampled directions. Each reflection counts once.
+        weight = np.ones(len(sample))
+        if len(regular):
+            weight[:len(regular)] = available[shell] / len(regular)
+        vectors.extend((sample, -sample))
+        weights.extend((weight, weight))
+        counts.append(2 * len(sample))
+        population.append(2 * (available[shell] + len(special)))
+        intervals.append([max(q_min, shell * width), min(q_max, (shell + 1) * width)])
+    groups = np.repeat(np.arange(len(counts)), counts)
+    return (np.concatenate(vectors), groups, np.array(counts), np.array(population),
+            np.array(intervals), sorted(selected), np.concatenate(weights))
+
+
 def build_qpoints(params, cell):
     """Return Q vectors, output-row grouping, and plotting coordinates."""
     cell = validate_cell(cell)
@@ -167,6 +218,9 @@ def build_qpoints(params, cell):
         if primitive is None:
             raise ValueError("dsf_q_mode = path requires prim_unitcell")
         vertices = as_qpoints(params.dsf_q_path, "dsf_q_path")
+        offset = getattr(params, "dsf_q_offset", None)
+        if offset is not None:
+            vertices = vertices + offset
         if len(vertices) < 2:
             raise ValueError("dsf_q_path requires at least two endpoints")
         helper = BZPathHelper(primitive, cell)
@@ -194,7 +248,16 @@ def build_qpoints(params, cell):
                      getattr(params, "dsf_q_bin_width", 0.1))
         legacy_cap = getattr(params, "dsf_max_points_per_shell", None)
         seed = getattr(params, "dsf_seed", 0)
-        if legacy_cap is None:
+        crystal = getattr(params, "dsf_sampling", "standard") == "crystal"
+        weights = None
+        if crystal:
+            directions = getattr(params, "dsf_directions", None)
+            if directions is None:
+                directions = 64
+            points, groups, counts, population, intervals, available_shell_ids, weights = _crystal_shells(
+                cell, primitive, *arguments[1:], directions, seed)
+            available_total = int(population.sum())
+        elif legacy_cap is None:
             (points, groups, counts, population, intervals,
              available_total, available_shell_ids) = _spherical_points_total(
                 *arguments, getattr(params, "dsf_max_points", 5000), seed,
@@ -204,7 +267,11 @@ def build_qpoints(params, cell):
                 *arguments, legacy_cap, seed,
             )
             available_total = int(population.sum())
-        axis = np.bincount(groups, weights=np.linalg.norm(points, axis=1)) / counts
+        norms = np.linalg.norm(points, axis=1)
+        if crystal:
+            axis = np.bincount(groups, weights=weights * norms) / population
+        else:
+            axis = np.bincount(groups, weights=norms) / counts
         axis_label = "Q magnitude (Å⁻¹)"
     else:
         raise ValueError("dsf_q_mode must be explicit, path, or spherical")
@@ -228,7 +295,9 @@ def build_qpoints(params, cell):
         sampling.update(q_available_total=available_total, q_available_shells=len(available_shell_ids),
                         q_available_shell_ids=available_shell_ids,
                         q_budget_mode="total" if legacy_cap is None else "per_shell")
-        sampling.update(sampling_diagnostics(points, groups, len(counts)))
+        if crystal:
+            sampling.update(q_weights=weights, q_budget_mode="crystal")
+        sampling.update(sampling_diagnostics(points, groups, len(counts), weights))
     return sampling
 
 

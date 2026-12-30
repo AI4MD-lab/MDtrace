@@ -15,7 +15,7 @@ from mdtrace.dsf.spectra import PLANCK_MEV_PS
 
 def calculation_configuration(params):
     """Serializable numerical settings for reproducibility and thinking mode."""
-    from mdtrace.parameters import dsf_params, get_density_weighting
+    from mdtrace.parameters import common_params, dsf_params, get_density_weighting
 
     values = {name: getattr(params, name, definition.default)
               for name, definition in dsf_params.items()
@@ -24,7 +24,16 @@ def calculation_configuration(params):
     # spelling change must not make thinking mode recompute the same spectra.
     values.pop("density_weighting")
     values.pop("current_weighting")  # Only equal is implemented.
-    values["experiment"] = "number" if get_density_weighting(params) == "equal" else "neutron"
+    weighting = get_density_weighting(params)
+    values["experiment"] = "number" if weighting == "equal" else weighting
+    # Omit newly added defaults so old result hashes still match.
+    for name in ("neutron_lengths", "dsf_q_offset", "dsf_sampling", "dsf_directions", "dsf_elastic"):
+        if np.array_equal(values[name], dsf_params[name].default):
+            del values[name]
+    for name in ("spectrum_segment", "spectrum_hop", "spectrum_window", "spectrum_unit"):
+        value = getattr(params, name, common_params[name].default)
+        if value != common_params[name].default:
+            values[name] = value
     for name in ("time_step", "output_data_stride", "num_blocks", "prim_unitcell"):
         values[name] = getattr(params, name, None)
     values["lammps_unit"] = getattr(params, "lammps_unit", "metal")
@@ -75,12 +84,17 @@ def _compact_footer(result, spectra, keep_blocks):
     elif sampling == "path":
         ticks = list(zip(result["q_path_ticks"].tolist(), meta["q_path_labels"], strict=True))
         lines.append("Path ticks: " + json.dumps(ticks, ensure_ascii=False))
-    weighting = "neutron" if meta["experiment"] == "neutron" else "equal"
+    weighting = meta.get("density_weighting", "neutron" if meta["experiment"] == "neutron" else "equal")
     lines += [f"Density: {weighting} {meta['normalization']}",
               "Spectra: " + " ".join(spectra.values()),
               f"Blocks (count frames cropped): {meta['num_blocks']} {meta['block_size']} {meta['frames_cropped']}"]
     if meta.get("spectral_density_axis") == "energy_mev":
         lines.append("Spectral density axis: energy_mev")
+    if "window" in meta:
+        lines.append(f"Window (type hop elastic): {meta['window']} {meta['hop']} {meta['elastic']}")
+        lines.append("Species: " + " ".join(meta["species_labels"]))
+        if weighting == "neutron_coherent":
+            lines.append("Coherent lengths (fm): " + " ".join(meta["neutron_lengths"]))
     if keep_blocks:
         lines.append("Per-Q data: .dsf_blocks")
     run_id = meta.get("run_id")
@@ -113,12 +127,17 @@ def _read_header(prefix):
     spectra = {name + extra: suffix + extra for name, (suffix, _) in _SPECTRUM_FILES.items()
                for extra in ("", "_sem") if suffix + extra in suffixes}
     meta = dict(q_mode=notes["Q sampling"], q_axis_label=notes["axis"], q_path_labels=[],
-                experiment="neutron" if weighting == "neutron" else "number",
+                experiment="number" if weighting == "equal" else weighting,
                 density_weighting=weighting, normalization=normalization, current_weighting="equal",
                 currents="longitudinal_current" in spectra,
                 spectral_density_axis=notes.get("Spectral density axis", "frequency_thz"),
                 num_blocks=blocks, block_size=size, frames_cropped=cropped, run_id=notes["Run ID"])
     meta.update(spectrum_units(weighting, normalization, meta["spectral_density_axis"]))
+    if "Window (type hop elastic)" in notes:
+        window, hop, elastic = notes["Window (type hop elastic)"].split()
+        meta.update(window=window, hop=int(hop), elastic=elastic, species_labels=notes["Species"].split())
+        if "Coherent lengths (fm)" in notes:
+            meta["neutron_lengths"] = notes["Coherent lengths (fm)"].split()
     axes = {}
     if meta["q_mode"] == "path":
         ticks, labels = zip(*json.loads(notes["Path ticks"]))
@@ -135,7 +154,8 @@ def _read_header(prefix):
 def spectrum_units(weighting, normalization, axis="frequency_thz"):
     density = normalization == "density"
     unit = "meV" if axis == "energy_mev" else "THz"
-    intensity = ("fm^2/" if weighting == "neutron" else "1/") + unit
+    numerator = {"neutron": "fm^2", "neutron_coherent": "fm^2", "xray": "e^2"}.get(weighting, "1")
+    intensity = f"{numerator}/{unit}"
     return {"intensity_unit": intensity if density else "legacy arbitrary units",
             "self_unit": "1/" + unit if density else "legacy arbitrary units",
             "current_unit": "(Å/ps)^2/" + unit if density else "legacy current units"}
@@ -159,6 +179,8 @@ def _result_files(prefix, header, include_blocks, **selection):
     suffixes = [".dsf_THz", ".dsf_Qaxis", *(header["spectra"][name] for name in names)]
     if include_blocks and header["blocks"]:
         suffixes.append(".dsf_blocks")
+    if include_blocks and header["metadata"].get("spectral_density_axis") == "energy_mev":
+        suffixes.append(".dsf_meV")
     return [Path(str(prefix) + suffix) for suffix in suffixes]
 
 
@@ -207,6 +229,12 @@ def plot_files(params, metadata=None):
 
 def plot_has_removed_dc(params, metadata):
     """Check whether the saved, unbroadened spectrum had its block mean removed."""
+    if "window" in metadata:
+        # A taper changes the weighted mean. Removing a trajectory mean also
+        # leaves genuine DC power in individual segments.
+        return metadata["window"] == "boxcar" and (
+            metadata["elastic"] == "segment" or
+            (metadata["elastic"] == "trajectory" and metadata["num_blocks"] == 1))
     if metadata.get("postprocessing") or metadata.get("run_id") == "-":
         return False
     if "subtract_mean" in metadata:
@@ -296,6 +324,8 @@ def _write_spectrum(prefix, name, values, metadata, extra=""):
     if unit_key != "current_unit":
         weighting = ("neutron weights" if metadata["experiment"] == "neutron"
                      and unit_key == "intensity_unit" else "equal atom weights")
+        if unit_key == "intensity_unit" and metadata["experiment"] in {"xray", "neutron_coherent"}:
+            weighting = metadata["experiment"] + " weights"
         header[0] += f"; {weighting}"
     if name == "transverse_current":
         header.append("Sum of two transverse components")
@@ -307,12 +337,19 @@ def _write_spectrum(prefix, name, values, metadata, extra=""):
 
 
 def save_dsf(result, params):
-    """Save frequency rows/Q columns; optional detailed data remain plain text."""
-    prefix = str(params.out_files_name)
+    """Save frequency rows/Q columns and optional detailed data."""
+    if "probe_spectra" in result:
+        from mdtrace.dsf.probe_results import save_maps
+        return save_maps(result, params)
+    save_spectrum(result, str(params.out_files_name),
+                  components=getattr(params, "dsf_output_components", False),
+                  sem=getattr(params, "dsf_output_sem", False))
+
+
+def save_spectrum(result, prefix, *, components=False, sem=False):
+    """Write one probe using the standard MDtrace text format."""
     Path(prefix).parent.mkdir(parents=True, exist_ok=True)
     metadata = result["metadata"]
-    components = getattr(params, "dsf_output_components", False)
-    sem = getattr(params, "dsf_output_sem", False)
     names = _spectrum_names(metadata, components)
     spectra = {}
     for name in names:
@@ -324,6 +361,8 @@ def save_dsf(result, params):
         spectra["total_current"] = _write_spectrum(prefix, "total_current", total, metadata)
     np.savetxt(prefix + ".dsf_THz", result["freq_thz"], fmt="%.18e",
                header="Frequency [THz]")
+    if metadata.get("spectral_density_axis") == "energy_mev":
+        np.savetxt(prefix + ".dsf_meV", result["energy_mev"], fmt="%.18e", header="Energy [meV]")
     keep_blocks = metadata.get("q_resolved") or metadata.get("partials")
     if keep_blocks:
         q_arrays = {name: {"data": value.tolist(), "shape": value.shape, "dtype": str(value.dtype)}
@@ -347,12 +386,15 @@ def save_dsf(result, params):
     np.savetxt(prefix + ".dsf_Qaxis",
                np.c_[result["q_axis"], result["q_counts"], result["q_available_counts"]],
                fmt=["  %-25.18e", f"%{used_width}d", f"%{available_width}d"], delimiter="  ",
-               header=f"{result['q_axis_label']:<25}  {'Used':>{used_width}}  {'Available':>{available_width}}",
+               header=f"{metadata['q_axis_label']:<25}  {'Used':>{used_width}}  {'Available':>{available_width}}",
                encoding="utf-8",
                footer=_compact_footer(result, spectra, keep_blocks))
     print_section("Saved DSF text")
     print_detail("Output prefix", prefix)
     print_detail("Spectra", ", ".join(spectra.values()))
-    print_detail("Axes", ".dsf_THz, .dsf_Qaxis")
+    axes = ".dsf_THz, .dsf_Qaxis"
+    if metadata.get("spectral_density_axis") == "energy_mev":
+        axes += ", .dsf_meV"
+    print_detail("Axes", axes)
     if keep_blocks:
         print_detail("Detailed blocks", ".dsf_blocks")

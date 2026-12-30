@@ -1,8 +1,8 @@
 MDtrace documentation
 =====================
 
-The current development checkout computes density dynamic structure factors
-(DSF) and longitudinal/transverse particle-current spectra for fixed-cell
+MDtrace computes dynamic structure factors (DSF), vibrational densities of
+states and longitudinal and transverse particle-current spectra for fixed-cell
 periodic crystals and amorphous systems.
 
 SED calculation, fitting and plotting are provided separately by
@@ -19,10 +19,11 @@ historical 1.1.0 interface.
 
 .. toctree::
    :maxdepth: 3
-   :caption: DSF analysis
+   :caption: Spectral analysis
 
    input_parameters
    dsf_workflow
+   probe_spectra
 
 .. toctree::
    :maxdepth: 2

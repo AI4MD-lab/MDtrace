@@ -70,6 +70,18 @@ def read_text_list(values):
     return [value.strip("'\"") for value in values]
 
 
+def read_weightings(values):
+    return " ".join(read_text_list(values)).lower()
+
+
+def read_overrides(values):
+    """Read alternating species labels and values, e.g. B 10.81 As 74.92."""
+    labels = values[::2]
+    if len(values) % 2 or len(labels) != len(set(labels)):
+        raise ValueError("expected unique label/value pairs")
+    return dict(zip(labels, values[1::2]))
+
+
 def read_matrix3(values):
     if len(values) != 9:
         raise ValueError("requires 9 values")
@@ -119,13 +131,23 @@ common_params = {
 
     # Reference cell for fractional DSF Q coordinates
     "prim_unitcell": Parameter(None, read_matrix3),
+    "spectrum_segment": Parameter(None, read_int),
+    "spectrum_hop": Parameter(None, read_int),
+    "spectrum_window": Parameter("boxcar", read_lower_text),
+    "spectrum_unit": Parameter("thz", read_lower_text),
+    "plot_formats": Parameter(["png"], read_text_list),
 }
 
 
 # ==================== DSF parameters ====================
 
 dsf_params = {
-    "density_weighting": Parameter("equal", read_lower_text),
+    "density_weighting": Parameter("equal", read_weightings),
+    "neutron_lengths": Parameter({}, read_overrides),
+    "dsf_q_offset": Parameter(None, read_q_path),
+    "dsf_sampling": Parameter("standard", read_lower_text),
+    "dsf_directions": Parameter(None, read_int),
+    "dsf_elastic": Parameter(None, read_lower_text),
     "current_weighting": Parameter("equal", read_lower_text),
     "atom_types": Parameter(None, read_text_list),
     "dsf_qpoints": Parameter(None, read_q_path),
@@ -183,7 +205,7 @@ def validate_common(params):
         )
 
     needs_trajectory = (
-        params.method == "dsf"
+        params.method in {"dsf", "vdos"}
         and params.action in {"thinking", "compute"}
     )
     if needs_trajectory and params.time_step <= 0:
@@ -204,6 +226,14 @@ def validate_common(params):
         raise ValueError("netcdf_compression_level must be between 0 and 9")
     if params.netcdf_batch_size < 1:
         raise ValueError("netcdf_batch_size must be positive")
+    if params.spectrum_window not in {"boxcar", "hann"}:
+        raise ValueError("spectrum_window must be boxcar or hann")
+    if params.spectrum_unit not in {"thz", "mev"}:
+        raise ValueError("spectrum_unit must be THz or meV")
+    if not set(params.plot_formats) <= {"png", "pdf", "svg"}:
+        raise ValueError("plot_formats accepts png, pdf and svg")
+    if params.spectrum_hop is not None and params.spectrum_segment is None:
+        raise ValueError("spectrum_hop requires spectrum_segment")
 
 
 def get_density_weighting(params):
@@ -218,15 +248,29 @@ def get_density_weighting(params):
         weighting = "equal" if experiment == "number" else "neutron"
     if weighting is None:
         weighting = dsf_params["density_weighting"].default
-    if weighting not in {"equal", "neutron"}:
-        raise ValueError("density_weighting must be equal or neutron")
+    probes = weighting.split()
+    if not probes or len(probes) != len(set(probes)) or not set(probes) <= {
+            "equal", "neutron", "neutron_coherent", "xray"}:
+        raise ValueError("density_weighting accepts equal, neutron, neutron_coherent and xray")
     return weighting
+
+
+def use_species_fft(params):
+    """Coherent probe maps need only the sum of atomic phases per species."""
+    return (get_density_weighting(params) not in {"equal", "neutron"}
+            or getattr(params, "spectrum_segment", None) is not None
+            or getattr(params, "spectrum_window", "boxcar") != "boxcar"
+            or getattr(params, "dsf_elastic", None) is not None
+            or getattr(params, "dsf_sampling", "standard") == "crystal"
+            or bool(getattr(params, "neutron_lengths", None)))
 
 
 def validate_dsf(params, *, compute=False):
     from mdtrace.dsf.qpoints import as_qpoints, validate_cell
 
-    value = lambda name: getattr(params, name, dsf_params[name].default)
+    def value(name):
+        return getattr(params, name, dsf_params[name].default)
+
     weighting = get_density_weighting(params)
     if value("current_weighting") != "equal":
         raise ValueError("current_weighting currently supports equal only (particle current)")
@@ -236,7 +280,37 @@ def validate_dsf(params, *, compute=False):
             raise ValueError("DSF requires trajectory_read_mode = cache")
         if weighting == "neutron" and value("atom_types") is None:
             raise ValueError("atom_types is required for neutron DSF computation")
+        if weighting != "equal" and not value("atom_types"):
+            raise ValueError("atom_types is required for scattering weighting")
+        if value("dsf_sampling") not in {"standard", "crystal"}:
+            raise ValueError("dsf_sampling must be standard or crystal")
+        if value("dsf_elastic") not in {None, "keep", "trajectory", "segment"}:
+            raise ValueError("dsf_elastic must be keep, trajectory or segment")
+        if value("neutron_lengths") and "neutron_coherent" not in weighting.split():
+            raise ValueError("neutron_lengths requires neutron_coherent")
+        if use_species_fft(params):
+            if "neutron" in weighting.split():
+                raise ValueError("use neutron_coherent for windowed or multi-probe maps. "
+                                 "Compute the total neutron spectrum separately with num_blocks")
+            if value("dsf_currents") or value("dsf_output_components") or value("dsf_save_q_resolved"):
+                raise ValueError("coherent maps use dsf_partials for per-Q data. Compute currents "
+                                 "and atom-wise self spectra separately with num_blocks")
+            if value("dsf_normalization") != "density":
+                raise ValueError("coherent maps require dsf_normalization = density")
+        if getattr(params, "spectrum_unit", "thz") == "mev" and value("dsf_normalization") == "legacy":
+            raise ValueError("per-meV spectra require density normalization")
         mode = value("dsf_q_mode")
+        offset = value("dsf_q_offset")
+        if offset is not None and (mode != "path" or np.shape(offset) != (3,)
+                                   or not np.isfinite(offset).all() or not np.equal(offset, np.rint(offset)).all()):
+            raise ValueError("dsf_q_offset requires three integer indices in path mode")
+        if value("dsf_sampling") == "crystal":
+            if mode != "spherical" or getattr(params, "prim_unitcell", None) is None:
+                raise ValueError("crystal sampling requires spherical mode and prim_unitcell")
+            if value("dsf_directions") is not None and value("dsf_directions") < 0:
+                raise ValueError("dsf_directions must be nonnegative")
+        elif value("dsf_directions") is not None:
+            raise ValueError("dsf_directions requires dsf_sampling = crystal")
         if mode not in {"explicit", "path", "spherical"}:
             raise ValueError("dsf_q_mode must be explicit, path, or spherical")
         if value("dsf_q_coordinates") not in {"fractional", "cartesian"}:
@@ -292,12 +366,50 @@ def validate_dsf(params, *, compute=False):
         raise ValueError("dsf_plot_energy_min must be less than dsf_plot_energy_max")
 
 
+vdos_params = {
+    "atom_types": Parameter(None, read_text_list),
+    "masses": Parameter({}, read_overrides),
+    "cross_sections": Parameter({}, read_overrides),
+    "vdos_weighting": Parameter("intrinsic", read_weightings),
+    "vdos_partials": Parameter(False, read_bool),
+    "vdos_remove_com": Parameter(True, read_bool),
+    "vdos_normalization": Parameter(None, read_lower_text),
+    "vdos_xray_q": Parameter(None, read_q_path),
+    "vdos_xray_weights": Parameter(None, read_q_path),
+    "vdos_xray_q_range": Parameter(None, read_q_path),
+    "vdos_xray_dq": Parameter(None, read_float),
+    "if_show_figures": Parameter(False, read_bool),
+}
+
+
+def validate_vdos(params):
+    if params.action == "plot":
+        return
+    if params.trajectory_read_mode != "cache":
+        raise ValueError("VDOS requires trajectory_read_mode = cache")
+    if params.vdos_normalization is None:
+        params.vdos_normalization = "primitive" if params.prim_unitcell is not None else "atom"
+    if not params.atom_types:
+        raise ValueError("VDOS requires atom_types in ascending type-ID order")
+    if params.vdos_normalization not in {"atom", "primitive"}:
+        raise ValueError("vdos_normalization must be atom or primitive")
+    if params.vdos_normalization == "primitive" and params.prim_unitcell is None:
+        raise ValueError("primitive normalization requires prim_unitcell")
+    probes = params.vdos_weighting.split()
+    if not probes or len(probes) != len(set(probes)) or not set(probes) <= {"intrinsic", "neutron", "xray"}:
+        raise ValueError("vdos_weighting accepts intrinsic, neutron and xray")
+    if "xray" in probes:
+        from mdtrace.weights import xray_grid
+        xray_grid(params)
+
+
 def validate_eels(params):
     """EELS currently has no method-specific parameters."""
 
 
 # Adding a method requires its parameter table and validator.
 methods = {
+    "vdos": {"parameters": vdos_params, "validate": validate_vdos},
     "dsf": {
         "parameters": dsf_params,
         "validate": validate_dsf,

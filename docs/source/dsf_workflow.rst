@@ -149,9 +149,9 @@ Scope and observables
 Use a fixed, fully periodic simulation cell and uniformly sampled coordinates.
 Particle currents additionally require velocities from the same frames and atom
 ordering. Computation uses NumPy or optional CuPy and NetCDF input; text input is
-converted through ``trajectory_read_mode = cache``. Variable-cell trajectories,
-X-ray form-factor databases and automatic peak/lifetime fitting are not
-included. The independent post-processing module supports neutron reweighting,
+converted through ``trajectory_read_mode = cache``. See :doc:`probe_spectra` for
+coherent INS and IXS maps and velocity spectra. The independent
+post-processing module supports neutron and X-ray reweighting,
 shell averaging, Gaussian/Lorentzian energy-resolution convolution and per-meV
 spectral densities for classical neutron/QENS analysis.
 
@@ -164,8 +164,7 @@ table without changing its entries. Missing scattering lengths raise an error.
 
 ``current_weighting = equal`` is the default and currently the only current
 weighting: particle currents retain unit atom weights, including when density
-uses neutron weights. Mass and X-ray weighting are not implemented and are
-rejected. The old input ``experiment = number`` maps to
+uses neutron weights. The old input ``experiment = number`` maps to
 ``density_weighting = equal``; ``experiment = neutron`` maps to
 ``density_weighting = neutron``. Do not put both parameter names in one input.
 Existing text results remain readable, and changing only this spelling does
@@ -391,7 +390,7 @@ For Python scripts using multiprocessing, call the calculation inside an
      - Meaning
    * - ``density_weighting``
      - ``equal``
-     - ``equal`` (unit atom weights) or ``neutron`` (scattering weights).
+     - ``equal``, ``neutron`` (total), ``neutron_coherent`` or ``xray``. See :doc:`probe_spectra`.
    * - ``current_weighting``
      - ``equal``
      - Unit atom weights for particle currents; currently the only supported choice.

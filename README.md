@@ -12,13 +12,13 @@
   <a href="https://mdtrace.readthedocs.io/en/latest/">
     <img src="https://readthedocs.org/projects/mdtrace/badge/?version=latest" alt="Documentation status">
   </a>
-  <img src="https://img.shields.io/badge/version-1.1.0-3f7f6f" alt="MDtrace version 1.1.0">
+  <img src="https://img.shields.io/badge/version-1.2.0-3f7f6f" alt="MDtrace version 1.2.0">
   <img src="https://img.shields.io/badge/python-%E2%89%A53.10-3776ab" alt="Python 3.10 or newer">
 </p>
 
-MDtrace computes the dynamic structure factor $S(q, f)$ and longitudinal and
-transverse current spectra from molecular dynamics trajectories of crystals and
-amorphous materials.
+MDtrace computes the dynamic structure factor $S(q, f)$, vibrational density
+of states (VDOS), and longitudinal and transverse current spectra from
+molecular dynamics trajectories of crystals and amorphous materials.
 
 ## Installation
 
@@ -55,6 +55,16 @@ The installation above runs on the CPU. For GPU calculations:
    ```bash
    python -c "import cupy as cp; print(cp.arange(4).sum().item())"
    ```
+
+## Compare neutron and X-ray spectra
+
+Choose a [single-crystal path](examples/dsf/single.in), a
+[powder mesh](examples/dsf/powder.in), or a [velocity DOS](examples/vdos/velocity.in).
+Edit the lattice, atom labels and frame interval, then run `mdtrace input.in`.
+The two scattering examples produce intrinsic, coherent INS and nonresonant
+IXS maps from the same species FFTs. The velocity example computes
+mass-weighted VDOS and generalized neutron and X-ray densities.
+See [probe weights, units and offline reweighting](docs/source/probe_spectra.rst).
 
 ## Run an amorphous sample
 

@@ -16,7 +16,8 @@ import numpy as np
 from scipy.signal import fftconvolve
 
 from mdtrace.dsf.partials import combine_partials
-from mdtrace.dsf.results import load_spectra, save_dsf
+from mdtrace.dsf.results import load_spectra, save_dsf, spectrum_units
+from mdtrace.weights import amplitudes
 from mdtrace.dsf.scattering import neutron_weights
 from mdtrace.dsf.spectra import PLANCK_MEV_PS, mean_and_sem
 from mdtrace.dsf.qpoints import average_q_groups, sampling_diagnostics
@@ -112,10 +113,16 @@ def reweight_scattering(result, *, density_weighting=None, experiment=None, cohe
     labels = np.asarray(result["metadata"]["species_labels"])
     if "pair_density" not in blocks or not len(labels):
         raise ValueError("reweighting requires dsf_partials = 1 at computation")
-    if weighting == "equal":
-        if coherent is not None or incoherent is not None:
-            raise ValueError("custom scattering lengths require density_weighting='neutron'")
-        b, inc_sq = np.ones(len(labels)), np.zeros(len(labels))
+    if weighting in {"equal", "xray", "neutron_coherent"}:
+        if incoherent is not None or (coherent is not None and weighting != "neutron_coherent"):
+            raise ValueError("custom scattering lengths require neutron or neutron_coherent")
+        q = np.linalg.norm(result["q_cart"], axis=1)
+        b = amplitudes(weighting, labels, q, coherent)
+        if weighting != "xray":
+            b = b[0]
+        inc_sq = np.zeros(len(labels))
+    elif weighting != "neutron":
+        raise ValueError("select one weighting for post-processing")
     else:
         if coherent is None and incoherent is None:
             b, inc_sq = neutron_weights(labels)
@@ -126,18 +133,18 @@ def reweight_scattering(result, *, density_weighting=None, experiment=None, cohe
                 raise ValueError("custom mappings must cover exactly the stored species labels")
             b = np.array([coherent[label] for label in labels], dtype=complex)
             inc_sq = abs(np.array([incoherent[label] for label in labels], dtype=complex))**2
-    experiment = "number" if weighting == "equal" else "neutron"
+    experiment = "number" if weighting == "equal" else weighting
     blocks.update(combine_partials(blocks, result["metadata"]["pair_indices"], b, inc_sq))
-    out = _summarize(result, blocks, {"operation": "reweight_scattering", "experiment": experiment,
-                     "coherent_fm": [[float(x.real), float(x.imag)] for x in b],
-                     "incoherent_squared_fm2": inc_sq.tolist()})
+    history = {"operation": "reweight_scattering", "experiment": experiment}
+    if weighting == "xray":
+        history["form_factors"] = "Waasmaier-Kirfel neutral atoms"
+    else:
+        history["coherent_fm"] = [[float(x.real), float(x.imag)] for x in b]
+        history["incoherent_squared_fm2"] = inc_sq.tolist()
+    out = _summarize(result, blocks, history)
     meta = out["metadata"]
-    meta["density_weighting"] = weighting
-    meta["experiment"] = experiment
-    meta["current_weighting"] = "equal"
-    if meta["normalization"] == "density":
-        unit = "meV" if meta.get("spectral_density_axis") == "energy_mev" else "THz"
-        meta["intensity_unit"] = ("fm^2/" if experiment == "neutron" else "1/") + unit
+    meta.update(density_weighting=weighting, experiment=experiment, current_weighting="equal",
+                **spectrum_units(weighting, meta["normalization"], meta["spectral_density_axis"]))
     return out
 
 
@@ -203,7 +210,7 @@ def main(argv=None):
     parser.add_argument("--output", required=True, help="new output prefix")
     parser.add_argument("--q-edges", type=float, nargs="+", help="Q shell boundaries in 1/Å")
     weighting = parser.add_mutually_exclusive_group()
-    weighting.add_argument("--density-weighting", choices=("equal", "neutron"))
+    weighting.add_argument("--density-weighting", choices=("equal", "neutron", "neutron_coherent", "xray"))
     weighting.add_argument("--experiment", choices=("number", "neutron"), help=argparse.SUPPRESS)
     parser.add_argument("--resolution-fwhm-mev", type=float)
     parser.add_argument("--resolution-kind", choices=("gaussian", "lorentzian"), default="gaussian")
